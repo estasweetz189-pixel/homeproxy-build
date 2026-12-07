@@ -1,0 +1,195 @@
+name: Build HomeProxy APK (VIKINGYFY)
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Friday 10:00 CST (02:00 UTC)
+    - cron: '0 2 * * 5'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: homeproxy-build
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPO: VIKINGYFY/packages
+  UPSTREAM_BRANCH: main
+  SDK_BASE: https://downloads.immortalwrt.org/snapshots/targets/mediatek/filogic/
+  STATE_FILE: state/VIKINGYFY_packages.commit
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    outputs:
+      should_build: ${{ steps.diff.outputs.should_build }}
+      upstream_commit: ${{ steps.diff.outputs.upstream_commit }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compare upstream commit with last successful build
+        id: diff
+        run: |
+          set -euo pipefail
+          UP=$(git ls-remote "https://github.com/${UPSTREAM_REPO}.git" "refs/heads/${UPSTREAM_BRANCH}" | cut -f1)
+          echo "upstream_commit=${UP}" >> "$GITHUB_OUTPUT"
+          LAST=$(cat "${STATE_FILE}" 2>/dev/null | tr -d '[:space:]' || true)
+          echo "last built commit : ${LAST:-<none>}"
+          echo "upstream commit   : ${UP:-<none>}"
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            echo "manual trigger -> build"
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          elif [ -z "${UP}" ]; then
+            echo "cannot resolve upstream commit -> skip"
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+          elif [ "${UP}" = "${LAST}" ]; then
+            echo "no new commits upstream -> skip build"
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "new commits detected -> build"
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: check
+    if: needs.check.outputs.should_build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost \
+                      /opt/hostedtoolcache/CodeQL /usr/local/lib/node_modules || true
+          df -h /
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang flex bison gawk gettext \
+            libncurses-dev libssl-dev libelf-dev \
+            rsync swig unzip zlib1g-dev zstd \
+            file wget curl git ca-certificates python3 \
+            golang-go
+          df -h /
+
+      - name: Download and unpack latest SDK
+        id: sdk
+        run: |
+          set -euo pipefail
+          html=$(curl -4 -fsSL --retry 3 --retry-delay 5 "${SDK_BASE}")
+          # pick the newest immortalwrt-sdk-mediatek-filogic* entry by its index timestamp
+          sdk=$(printf '%s' "${html}" | python3 -c '
+          import re, sys, time
+          rows = []
+          for line in sys.stdin.read().splitlines():
+              m = re.search(r"href=\"(immortalwrt-sdk-mediatek-filogic[^\"]*\.tar\.zst)\"", line)
+              if not m:
+                  continue
+              d = re.search(r"<td class=\"d\">([^<]*)</td>", line)
+              try:
+                  ts = time.strptime(d.group(1).strip())
+              except Exception:
+                  ts = time.gmtime(0)
+              rows.append((ts, m.group(1)))
+          rows.sort()
+          print(rows[-1][1] if rows else "")
+          ')
+          if [ -z "${sdk}" ]; then
+            echo "SDK filename could not be parsed from the directory listing" >&2
+            exit 1
+          fi
+          echo "SDK file: ${sdk}"
+          curl -4 -fL --retry 3 --retry-delay 5 -o /tmp/sdk.tar.zst "${SDK_BASE}${sdk}"
+          ls -lh /tmp/sdk.tar.zst
+          mkdir -p "${GITHUB_WORKSPACE}/sdk"
+          tar --use-compress-program=unzstd -xf /tmp/sdk.tar.zst -C "${GITHUB_WORKSPACE}/sdk"
+          SDK_DIR=$(find "${GITHUB_WORKSPACE}/sdk" -maxdepth 1 -mindepth 1 -type d | head -1)
+          test -f "${SDK_DIR}/rules.mk" || { echo "not an OpenWrt SDK: ${SDK_DIR}" >&2; exit 1; }
+          echo "sdk_dir=${SDK_DIR}" >> "$GITHUB_OUTPUT"
+          echo "SDK_DIR=${SDK_DIR}" >> "$GITHUB_ENV"
+
+      - name: Add VIKINGYFY packages
+        run: |
+          set -euo pipefail
+          git clone --depth 1 "https://github.com/${UPSTREAM_REPO}.git" /tmp/vikingyfy-packages
+          cp -a /tmp/vikingyfy-packages/sing-box "${SDK_DIR}/package/"
+          cp -a /tmp/vikingyfy-packages/luci-app-homeproxy "${SDK_DIR}/package/"
+          ls -ld "${SDK_DIR}/package/sing-box" "${SDK_DIR}/package/luci-app-homeproxy"
+
+      - name: Set up feeds and drop conflicting upstream packages
+        run: |
+          set -euo pipefail
+          cd "${SDK_DIR}"
+          [ -f feeds.conf ] || cp feeds.conf.default feeds.conf
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+          # keep only VIKINGYFY's copies of these two packages
+          rm -rf package/feeds/packages/sing-box \
+                 package/feeds/packages/sing-box-tiny \
+                 package/feeds/luci/luci-app-homeproxy
+          ls -ld package/sing-box package/luci-app-homeproxy
+          test ! -e package/feeds/packages/sing-box
+          test ! -e package/feeds/luci/luci-app-homeproxy
+
+      - name: Configure
+        run: |
+          set -euo pipefail
+          cd "${SDK_DIR}"
+          cat >> .config <<'EOF'
+          CONFIG_PACKAGE_sing-box=y
+          CONFIG_PACKAGE_luci-app-homeproxy=y
+          CONFIG_PACKAGE_luci-i18n-homeproxy-zh-cn=y
+          EOF
+          make defconfig
+          grep -E 'CONFIG_PACKAGE_(sing-box|luci-app-homeproxy|luci-i18n-homeproxy-zh-cn)=' .config
+
+      - name: Compile sing-box
+        run: |
+          set -euo pipefail
+          cd "${SDK_DIR}"
+          make -j"$(nproc)" package/sing-box/compile || make -j1 package/sing-box/compile V=s
+
+      - name: Compile luci-app-homeproxy
+        run: |
+          set -euo pipefail
+          cd "${SDK_DIR}"
+          make -j"$(nproc)" package/luci-app-homeproxy/compile || make -j1 package/luci-app-homeproxy/compile V=s
+
+      - name: Collect APKs
+        run: |
+          set -euo pipefail
+          cd "${SDK_DIR}"
+          mkdir -p "${GITHUB_WORKSPACE}/out"
+          find bin/packages -type f -name 'sing-box-[0-9]*.apk' -exec cp -v {} "${GITHUB_WORKSPACE}/out/" \;
+          find bin/packages -type f -name 'luci-app-homeproxy-*.apk' -exec cp -v {} "${GITHUB_WORKSPACE}/out/" \;
+          find bin/packages -type f -name 'luci-i18n-homeproxy-zh-cn-*.apk' -exec cp -v {} "${GITHUB_WORKSPACE}/out/" \;
+          echo "=== collected ==="
+          ls -l "${GITHUB_WORKSPACE}/out"
+          test "$(find "${GITHUB_WORKSPACE}/out" -name '*.apk' | wc -l)" -eq 3
+
+      - name: Upload homeproxy-apk
+        uses: actions/upload-artifact@v4
+        with:
+          name: homeproxy-apk
+          path: out/*.apk
+          if-no-files-found: error
+
+      - name: Record built commit
+        if: success()
+        run: |
+          set -euo pipefail
+          mkdir -p state
+          echo "${{ needs.check.outputs.upstream_commit }}" > "${STATE_FILE}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "${STATE_FILE}"
+          if git diff --cached --quiet; then
+            echo "state already up to date"
+          else
+            git commit -m "chore: record built commit ${{ needs.check.outputs.upstream_commit }} [skip ci]"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi
