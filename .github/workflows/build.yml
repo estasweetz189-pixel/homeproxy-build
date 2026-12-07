@@ -179,9 +179,9 @@ jobs:
           set -euo pipefail
           cd "${SDK_DIR}"
           mkdir -p "${GITHUB_WORKSPACE}/out"
-          find bin/packages -type f -name 'sing-box-[0-9]*.apk' -exec cp -v {} "${GITHUB_WORKSPACE}/out/" \;
-          find bin/packages -type f -name 'luci-app-homeproxy-*.apk' -exec cp -v {} "${GITHUB_WORKSPACE}/out/" \;
-          find bin/packages -type f -name 'luci-i18n-homeproxy-zh-cn-*.apk' -exec cp -v {} "${GITHUB_WORKSPACE}/out/" \;
+          find bin/packages -type f -name 'sing-box-[0-9]*.apk' -exec cp -v {} "${GITHUB_WORKSPACE}/out/sing-box.apk" \;
+          find bin/packages -type f -name 'luci-app-homeproxy-*.apk' -exec cp -v {} "${GITHUB_WORKSPACE}/out/luci-app-homeproxy.apk" \;
+          find bin/packages -type f -name 'luci-i18n-homeproxy-zh-cn-*.apk' -exec cp -v {} "${GITHUB_WORKSPACE}/out/luci-i18n-homeproxy-zh-cn.apk" \;
           echo "=== collected ==="
           ls -l "${GITHUB_WORKSPACE}/out"
           test "$(find "${GITHUB_WORKSPACE}/out" -name '*.apk' | wc -l)" -eq 3
@@ -192,6 +192,22 @@ jobs:
           name: homeproxy-apk
           path: out/*.apk
           if-no-files-found: error
+
+      - name: Publish to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "${GITHUB_WORKSPACE}"
+          gh release view latest -R "${GITHUB_REPOSITORY}" >/dev/null 2>&1 || \
+            gh release create latest -R "${GITHUB_REPOSITORY}" \
+              --title "HomeProxy APK (latest)" \
+              --notes "Fixed-name APKs, overwritten on every successful build."
+          gh release upload latest out/sing-box.apk out/luci-app-homeproxy.apk out/luci-i18n-homeproxy-zh-cn.apk \
+            -R "${GITHUB_REPOSITORY}" --clobber
+          echo "=== release assets ==="
+          gh release view latest -R "${GITHUB_REPOSITORY}" --json assets \
+            --jq '.assets[] | "\(.name)  \(.size) bytes  \(.updatedAt)"'
 
       - name: Record built commit
         if: success()
