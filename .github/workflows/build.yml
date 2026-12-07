@@ -120,6 +120,21 @@ jobs:
           cp -a /tmp/vikingyfy-packages/luci-app-homeproxy "${SDK_DIR}/package/"
           ls -ld "${SDK_DIR}/package/sing-box" "${SDK_DIR}/package/luci-app-homeproxy"
 
+      - name: Patch GeoIP sources to Loyalsoldier
+        run: |
+          set -euo pipefail
+          cd "${SDK_DIR}/package/luci-app-homeproxy"
+          FILES="root/etc/homeproxy/scripts/update_resources.sh root/usr/share/rpcd/ucode/luci.homeproxy"
+          for f in ${FILES}; do
+            sed -i \
+              -e 's|https://cdn.jsdelivr.net/gh/SagerNet/sing-geoip@rule-set/geoip-cn.srs|https://cdn.jsdelivr.net/gh/Loyalsoldier/geoip@release/srs/cn.srs|g' \
+              -e 's|https://github.com/SagerNet/sing-geoip/releases/latest|https://github.com/Loyalsoldier/geoip/releases/latest|g' \
+              "$f"
+            grep -q 'Loyalsoldier' "$f" || { echo "patch failed: $f" >&2; exit 1; }
+          done
+          echo "=== patched GeoIP sources ==="
+          grep -n 'Loyalsoldier' ${FILES}
+
       - name: Set up feeds and drop conflicting upstream packages
         run: |
           set -euo pipefail
