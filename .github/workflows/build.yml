@@ -215,8 +215,12 @@ jobs:
           BARK_API: ${{ secrets.BARK_API }}
           BARK_TOKEN: ${{ secrets.BARK_TOKEN }}
           JOB_STATUS: ${{ job.status }}
-          BUILD_NAME: ${{ github.workflow }}
-          BUILD_INFO: "HomeProxy APK (sing-box + LuCI) | VIKINGYFY/packages @ ${{ needs.check.outputs.upstream_commit }}"
+          MODEL_LABEL: "HomeProxy APK"
+          SUCCESS_WORD: "已编译"
+          L1: "型号: HomeProxy APK（S20P / aarch64_cortex-a53）"
+          L2: "上游: VIKINGYFY/packages @ ${{ needs.check.outputs.upstream_commit }}"
+          L3: "改动: GeoIP 规则源换成 Loyalsoldier"
+          L4: "产物: sing-box / luci-app-homeproxy / 中文语言包"
         run: |
           set -eu
           if [ -z "${BARK_API:-}" ] || [ -z "${BARK_TOKEN:-}" ]; then
@@ -229,7 +233,13 @@ jobs:
             cancelled) ICON="⚪"; TEXT="已取消" ;;
             *) ICON="⚠️"; TEXT="结束" ;;
           esac
-          jq -n --arg t "${BARK_TOKEN}" --arg title "${ICON} ${BUILD_NAME} ${TEXT}" --arg msg "${BUILD_INFO}" \
+          if [ "${JOB_STATUS}" = "success" ]; then
+            TITLE="${ICON} ${MODEL_LABEL} ${SUCCESS_WORD}"
+          else
+            TITLE="${ICON} ${MODEL_LABEL} 编译${TEXT}"
+          fi
+          MSG=$(printf '%s\n%s\n%s\n%s' "${L1}" "${L2}" "${L3}" "${L4}")
+          jq -n --arg t "${BARK_TOKEN}" --arg title "${TITLE}" --arg msg "${MSG}" \
             '{token:$t,title:$title,msg:$msg,url:"",issecure:0,sender:"GitHub Actions"}' \
             | curl -sS -m 20 -X POST "${BARK_API}" -H 'Content-Type: application/json' --data @-
           echo
