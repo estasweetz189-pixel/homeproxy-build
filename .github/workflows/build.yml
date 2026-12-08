@@ -209,6 +209,34 @@ jobs:
           gh release view latest -R "${GITHUB_REPOSITORY}" --json assets \
             --jq '.assets[] | "\(.name)  \(.size) bytes  \(.updatedAt)"'
 
+      - name: Notify Bark
+        if: always()
+        env:
+          BARK_API: ${{ secrets.BARK_API }}
+          BARK_TOKEN: ${{ secrets.BARK_TOKEN }}
+          JOB_STATUS: ${{ job.status }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          BUILD_NAME: ${{ github.workflow }}
+          RELEASE_TAG: latest
+          BUILD_INFO: "HomeProxy APK (sing-box + LuCI) | VIKINGYFY/packages @ ${{ needs.check.outputs.upstream_commit }}"
+        run: |
+          set -eu
+          if [ -z "${BARK_API:-}" ] || [ -z "${BARK_TOKEN:-}" ]; then
+            echo "Bark secrets not configured, skip"
+            exit 0
+          fi
+          case "${JOB_STATUS}" in
+            success) ICON="✅" ;;
+            failure) ICON="❌" ;;
+            cancelled) ICON="⚪" ;;
+            *) ICON="⚠️" ;;
+          esac
+          MSG=$(printf '%s\n%s\n%s' "${BUILD_INFO}" "${RUN_URL}" "https://github.com/${{ github.repository }}/releases/tag/${RELEASE_TAG}")
+          jq -n --arg t "${BARK_TOKEN}" --arg title "${ICON} ${BUILD_NAME} ${JOB_STATUS}" --arg msg "${MSG}" --arg url "${RUN_URL}" \
+            '{token:$t,title:$title,msg:$msg,url:$url,issecure:0,sender:"GitHub Actions"}' \
+            | curl -sS -m 20 -X POST "${BARK_API}" -H 'Content-Type: application/json' --data @-
+          echo
+
       - name: Record built commit
         if: success()
         run: |
