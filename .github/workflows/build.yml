@@ -224,12 +224,12 @@ jobs:
             exit 0
           fi
           case "${JOB_STATUS}" in
-            success) ICON="✅" ;;
-            failure) ICON="❌" ;;
-            cancelled) ICON="⚪" ;;
-            *) ICON="⚠️" ;;
+            success) ICON="✅"; TEXT="成功" ;;
+            failure) ICON="❌"; TEXT="失败" ;;
+            cancelled) ICON="⚪"; TEXT="已取消" ;;
+            *) ICON="⚠️"; TEXT="结束" ;;
           esac
-          jq -n --arg t "${BARK_TOKEN}" --arg title "${ICON} ${BUILD_NAME} ${JOB_STATUS}" --arg msg "${BUILD_INFO}" \
+          jq -n --arg t "${BARK_TOKEN}" --arg title "${ICON} ${BUILD_NAME} ${TEXT}" --arg msg "${BUILD_INFO}" \
             '{token:$t,title:$title,msg:$msg,url:"",issecure:0,sender:"GitHub Actions"}' \
             | curl -sS -m 20 -X POST "${BARK_API}" -H 'Content-Type: application/json' --data @-
           echo
